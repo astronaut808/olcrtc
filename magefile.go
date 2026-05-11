@@ -105,6 +105,30 @@ func E2E() error {
 	return sh.RunV(goexe, args...)
 }
 
+// MobileIOS builds the iOS framework via gomobile.
+func MobileIOS() error {
+	if err := ensureTool("gomobile"); err != nil {
+		return fmt.Errorf("gomobile not found: run 'go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init'")
+	}
+	if err := ensureBuildDir(); err != nil {
+		return err
+	}
+	fmt.Println("building iOS framework...")
+	return sh.RunV("gomobile", "bind",
+		"-target=ios",
+		"-iosversion", "14.0",
+		"-ldflags", "-s -w -checklinkname=0",
+		"-o", filepath.Join(buildDir, "OlcRTC.xcframework"),
+		"./mobile",
+	)
+}
+
+// MobileAll builds both Android and iOS mobile libraries.
+func MobileAll() error {
+	mg.Deps(Mobile, MobileIOS)
+	return nil
+}
+
 // Deps downloads and tidies Go module dependencies.
 func Deps() error {
 	if err := sh.RunV(goexe, "mod", "download"); err != nil {

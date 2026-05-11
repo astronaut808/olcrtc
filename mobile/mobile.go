@@ -1,5 +1,7 @@
 // Package mobile provides a gomobile-compatible API for olcRTC.
-// Build with: gomobile bind -target=android ./mobile
+// Build with:
+//   - Android: gomobile bind -target=android ./mobile
+//   - iOS: gomobile bind -target=ios ./mobile
 package mobile
 
 import (
@@ -10,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -782,4 +786,174 @@ type logBridge struct {
 func (b *logBridge) Write(p []byte) (int, error) {
 	b.w.WriteLog(string(p))
 	return len(p), nil
+}
+
+// Version returns the olcRTC mobile library version.
+func Version() string {
+	return "1.0.0"
+}
+
+// URIConfig represents a parsed olcrtc:// URI configuration.
+type URIConfig struct {
+	carrier         string
+	transport       string
+	roomID          string
+	encryptionKey   string
+	clientID        string
+	mimo            string
+	transportParams map[string]string
+}
+
+// GetCarrier returns the carrier name.
+func (c *URIConfig) GetCarrier() string {
+	if c == nil {
+		return ""
+	}
+	return c.carrier
+}
+
+// GetTransport returns the transport name.
+func (c *URIConfig) GetTransport() string {
+	if c == nil {
+		return ""
+	}
+	return c.transport
+}
+
+// GetRoomID returns the room ID.
+func (c *URIConfig) GetRoomID() string {
+	if c == nil {
+		return ""
+	}
+	return c.roomID
+}
+
+// GetEncryptionKey returns the encryption key.
+func (c *URIConfig) GetEncryptionKey() string {
+	if c == nil {
+		return ""
+	}
+	return c.encryptionKey
+}
+
+// GetClientID returns the client ID.
+func (c *URIConfig) GetClientID() string {
+	if c == nil {
+		return ""
+	}
+	return c.clientID
+}
+
+// GetMIMO returns the MIMO metadata.
+func (c *URIConfig) GetMIMO() string {
+	if c == nil {
+		return ""
+	}
+	return c.mimo
+}
+
+// GetTransportParam returns a transport-specific parameter.
+func (c *URIConfig) GetTransportParam(key string) string {
+	if c == nil || c.transportParams == nil {
+		return ""
+	}
+	return c.transportParams[key]
+}
+
+// ParseURI parses an olcrtc:// URI into a URIConfig.
+// Format: olcrtc://carrier?transport@roomID#key%clientID$mimo
+// Returns nil if parsing fails.
+func ParseURI(uri string) (*URIConfig, error) {
+	if !strings.HasPrefix(uri, "olcrtc://") {
+		return nil, errors.New("invalid URI scheme: expected olcrtc://")
+	}
+
+	uri = strings.TrimPrefix(uri, "olcrtc://")
+
+	// Pattern: carrier?transport[<params>]@roomID#key%clientID$mimo
+	// Simplified regex for parsing
+	pattern := `^([^?]+)\?([^@]+)@([^#]+)#([a-fA-F0-9]+)%([^$]+)\$(.*)$`
+	re := regexp.MustCompile(pattern)
+	matches := re.FindStringSubmatch(uri)
+
+	if len(matches) != 7 {
+		// Try simpler format without transport params
+		simplePattern := `^([^?]+)\?([^@]+)@([^#]+)#([a-fA-F0-9]+)%([^$]+)\$(.*)$`
+		reSimple := regexp.MustCompile(simplePattern)
+		matches = reSimple.FindStringSubmatch(uri)
+
+		if len(matches) != 7 {
+			return nil, errors.New("invalid URI format")
+		}
+	}
+
+	config := &URIConfig{
+		carrier:         normalizeCarrier(matches[1]),
+		transport:       normalizeTransport(extractTransportName(matches[2])),
+		roomID:          matches[3],
+		encryptionKey:   strings.ToLower(matches[4]),
+		clientID:        matches[5],
+		mimo:            matches[6],
+		transportParams: parseTransportParams(matches[2]),
+	}
+
+	return config, nil
+}
+
+// extractTransportName extracts transport name from transport string (removes params).
+func extractTransportName(transportStr string) string {
+	if idx := strings.Index(transportStr, "<"); idx != -1 {
+		return transportStr[:idx]
+	}
+	return transportStr
+}
+
+// parseTransportParams extracts key=value parameters from transport string.
+func parseTransportParams(transportStr string) map[string]string {
+	params := make(map[string]string)
+
+	startIdx := strings.Index(transportStr, "<")
+	endIdx := strings.LastIndex(transportStr, ">")
+
+	if startIdx == -1 || endIdx == -1 || startIdx >= endIdx {
+		return params
+	}
+
+	paramStr := transportStr[startIdx+1 : endIdx]
+	pairs := strings.Split(paramStr, "&")
+
+	for _, pair := range pairs {
+		kv := strings.SplitN(pair, "=", 2)
+		if len(kv) == 2 {
+			params[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
+		}
+	}
+
+	return params
+}
+
+// StartFromURI starts the client using configuration from an olcrtc:// URI.
+// socksPort: local SOCKS5 proxy port (e.g. 10808)
+// socksUser/socksPass: SOCKS5 credentials (empty = no auth)
+func StartFromURI(uri string, socksPort int, socksUser, socksPass string) error {
+	config, err := ParseURI(uri)
+	if err != nil {
+		return fmt.Errorf("parse URI: %w", err)
+	}
+
+	transport := config.GetTransport()
+	if transport == "" {
+		transport = defaultTransport
+	}
+
+	return StartWithTransport(
+		config.GetCarrier(),
+		transport,
+		config.GetRoomID(),
+		config.GetClientID(),
+		config.GetEncryptionKey(),
+		socksPort,
+		socksUser,
+		socksPass,
+	)
 }
